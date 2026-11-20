@@ -1,0 +1,6 @@
+.DS_Store
+/build/
+/Resources/Relay.icns
+*.app/
+*.zip
+__pycache__/
