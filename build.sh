@@ -11,7 +11,8 @@ mkdir -p "$app/Contents/Helpers" "$app/Contents/MacOS" "$app/Contents/Resources"
 cp Resources/Info.plist "$app/Contents/Info.plist"
 xcrun swiftc -module-cache-path "${RELAY_MODULE_CACHE:-$tmp/cache}" \
   Sources/RelayIcon.swift Tools/AppIcon/main.swift -o "$tmp/make-icon"
-"$tmp/make-icon" "$app/Contents/Resources/Relay.icns"
+"$tmp/make-icon" "$tmp/Relay.iconset"
+/usr/bin/iconutil -c icns "$tmp/Relay.iconset" -o "$app/Contents/Resources/Relay.icns"
 sed -n '26,49p' Vendor/tomlplusplus/toml.hpp > "$app/Contents/Resources/tomlplusplus-license.txt"
 # The helper has no version-stamped resources or dependency on GUI source. Its code
 # requirement remains identical when only the main app changes.
