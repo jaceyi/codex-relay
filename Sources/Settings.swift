@@ -52,16 +52,30 @@ enum Files {
 struct Settings {
     let codex: URL
     let support: URL
-    let helper: String
     static var live: Self {
         let home = Files.fm.homeDirectoryForCurrentUser
         let dir = ProcessInfo.processInfo.environment["CODEX_HOME"].flatMap { $0.isEmpty ? nil : $0 }
         return Self(codex: dir.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? home.appendingPathComponent(".codex"),
-                    support: home.appendingPathComponent("Library/Application Support/RelaySwitch"),
-                    helper: Bundle.main.executableURL!.path)
+                    support: home.appendingPathComponent("Library/Application Support/RelaySwitch"))
     }
     var config: URL { codex.appendingPathComponent("config.toml").resolvingSymlinksInPath() }
     var libraryURL: URL { support.appendingPathComponent("providers.json") }
+    func keyFile(_ id: UUID) -> URL {
+        support.appendingPathComponent("credentials").appendingPathComponent(id.uuidString)
+    }
+    func hasKey(_ id: UUID) -> Bool {
+        Files.fm.fileExists(atPath: keyFile(id).path)
+    }
+    func readKey(_ id: UUID) throws -> String {
+        guard let data = try Files.bytes(keyFile(id)), let key = String(data: data, encoding: .utf8), !key.isEmpty else {
+            throw SwitchError("请在厂商的连接设置中重新填写并保存 API Key，以启用本机文件存储。")
+        }
+        return key
+    }
+    private func removeKey(_ id: UUID) throws {
+        do { try Files.fm.removeItem(at: keyFile(id)) }
+        catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileNoSuchFileError { }
+    }
     // Decode only the auth mode. Old Codex files can identify API-key login by field presence.
     // Keychain-backed accounts have no reliable file hint and are left to Codex.
     private struct LoginHint: Decodable {
@@ -111,15 +125,48 @@ struct Settings {
         return String(decoding: data, as: UTF8.self).replacingOccurrences(of: "\\/", with: "/")
     }
 
+    // Only use OpenAI metadata for models served by the official API.
+    private func modelCapabilities(_ provider: Provider) -> [String: [String: Any]] {
+        guard let endpoint = URL(string: provider.base),
+              endpoint.scheme?.lowercased() == "https", endpoint.host?.lowercased() == "api.openai.com",
+              endpoint.port == nil || endpoint.port == 443, endpoint.path == "/v1" else { return [:] }
+        let fields = ["input_modalities", "supported_reasoning_levels", "default_reasoning_level",
+                      "supports_reasoning_effort_updates", "supports_image_detail_original"]
+        var result: [String: [String: Any]] = [:]
+        for file in ["models_cache.codex_work_desktop.json", "models_cache.json"] {
+            guard let data = try? Data(contentsOf: codex.appendingPathComponent(file)),
+                  let catalog = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let models = catalog["models"] as? [[String: Any]] else { continue }
+            for model in models {
+                guard let id = model["slug"] as? String, result[id] == nil,
+                      model["input_modalities"] is [String], model["supported_reasoning_levels"] is [[String: String]]
+                else { continue }
+                result[id] = model.filter { fields.contains($0.key) }
+            }
+        }
+        // Fresh API-only installations may have no Codex model cache yet.
+        if result["gpt-6.2-astra"] == nil {
+            result["gpt-6.2-astra"] = [
+                "input_modalities": ["text", "image"], "default_reasoning_level": "low",
+                "supported_reasoning_levels": ["low", "medium", "high", "xhigh", "max"].map {
+                    ["effort": $0, "description": $0]
+                }
+            ]
+        }
+        return result
+    }
+
     private func catalog(_ p: Provider) throws -> URL {
+        let capabilities = modelCapabilities(p)
         let rows: [[String: Any]] = p.selected.enumerated().map { index, id in
-            ["slug": id, "display_name": id, "description": p.name,
+            let row: [String: Any] = ["slug": id, "display_name": id, "description": p.name,
              "visibility": "list", "supported_in_api": true, "priority": index,
              "supported_reasoning_levels": [], "shell_type": "shell_command",
              "base_instructions": "You are Codex, a coding assistant working with the user in a shared workspace. Use available tools to complete the user's task.",
              "supports_reasoning_summaries": false, "support_verbosity": false,
              "truncation_policy": ["mode": "tokens", "limit": 10000],
              "experimental_supported_tools": [], "input_modalities": ["text"]]
+            return row.merging(capabilities[id] ?? [:]) { _, capability in capability }
         }
         let data = try JSONSerialization.data(withJSONObject: ["models":rows], options: [.sortedKeys])
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -145,7 +192,7 @@ struct Settings {
                 throw SwitchError("请先加载列表并至少选择一个模型。")
             }
             newValues = ["model_provider":p.route, "model":model, "model_catalog_json":try catalog(p).path]
-            let auth = try "auth = { command = \(Self.quoted(helper)), args = [\"--credential\", \(Self.quoted(p.credential.uuidString))], timeout_ms = 30000 }"
+            let auth = try "auth = { command = \"/bin/cat\", args = [\(Self.quoted(keyFile(p.credential).path))], timeout_ms = 30000 }"
             definition = try ["[model_providers.\(p.route)]", "name = " + Self.quoted(p.name), "base_url = " + Self.quoted(p.base),
                               "wire_api = \"responses\"", auth].joined(separator: "\n")
         } else {
@@ -197,7 +244,7 @@ struct Settings {
             var book = try readLibrary()
             let provider = book.providers.first { $0.id == id }
             if id != nil && provider == nil { throw SwitchError("厂商已被移除，请重新选择。") }
-            if let provider { try Vault.requireItem(provider.credential) }
+            if let provider { _ = try readKey(provider.credential) }
             try apply(provider, library: &book)
         }
     }
@@ -210,8 +257,16 @@ struct Settings {
             var p = draft
             if let key {
                 p.credential = UUID()
-                try Vault.put(key, id: p.credential, label: p.name)
-            } else { try Vault.requireItem(p.credential) }
+                guard !key.isEmpty, !key.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+                    throw SwitchError("请填写有效的单行 API Key。")
+                }
+                try Files.write(Data(key.utf8), to: keyFile(p.credential))
+            } else {
+                guard let stored, stored.base == p.base, stored.credential == p.credential else {
+                    throw SwitchError("请填写这个 API 地址对应的 API Key。")
+                }
+                _ = try readKey(p.credential)
+            }
             if let i = book.providers.firstIndex(where: { $0.id == p.id }) { book.providers[i] = p }
             else { book.providers.append(p) }
             do { try apply(p, library: &book) }
@@ -219,10 +274,10 @@ struct Settings {
                 // A failure after writing the library can leave a saved, inactive provider.
                 // Keep both credentials if either the old config or new library references them.
                 if key != nil, let persisted = try? readLibrary(),
-                   !persisted.providers.contains(where: { $0.credential == p.credential }) { try? Vault.remove(p.credential) }
+                   !persisted.providers.contains(where: { $0.credential == p.credential }) { try? removeKey(p.credential) }
                 throw error
             }
-            if let stored, stored.credential != p.credential { try Vault.remove(stored.credential) }
+            if let stored, stored.credential != p.credential { try removeKey(stored.credential) }
         }
     }
 
@@ -233,7 +288,7 @@ struct Settings {
             if try readConfig().2.values["model_provider"] == p.route { try apply(nil, library: &book) }
             book.providers.removeAll { $0.id == p.id }
             try Files.write(try JSONEncoder().encode(book), to: libraryURL)
-            try Vault.remove(p.credential)
+            try removeKey(p.credential)
         }
     }
 }

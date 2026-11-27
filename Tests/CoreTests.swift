@@ -3,8 +3,7 @@ import Foundation
 @main struct CoreTests {
     static func main() async throws {
         let scratch = URL(fileURLWithPath:CommandLine.arguments[1])
-        let settings = Settings(codex:scratch.appendingPathComponent("codex"),support:scratch.appendingPathComponent("support"),
-                                helper:scratch.appendingPathComponent("fake-key").path)
+        let settings = Settings(codex:scratch.appendingPathComponent("codex"),support:scratch.appendingPathComponent("support"))
         let base = CommandLine.arguments[2]
         let models = try await Discovery.load(base:Endpoint.normalize(base+"/models/"),key:"fixture-key")
         precondition(models == ["alpha","beta","gamma"])
@@ -70,9 +69,51 @@ import Foundation
         let broken = Data("[bad\n".utf8); try Files.write(broken,to:settings.config)
         do { try settings.apply(p,library:&book); fatalError("Expected parse error") } catch is SwitchError {}
         let stillBroken = try Data(contentsOf:settings.config); precondition(stillBroken==broken)
-        // Leave a valid, offline, generated config for the real Codex picker/transport test.
-        try Files.write(Data("# fixture\n".utf8),to:settings.config)
-        try settings.apply(p,library:&book)
-        print("PASS — discovery, pagination, authentication failure, switch, restore, unrelated settings, backups and invalid TOML")
+        try Files.write(Data("# fixture\n".utf8), to: settings.config)
+        let astra = "gpt-6.2-astra"
+        var api = Provider(name: "OpenAI", base: "https://api.openai.com/v1", credential: UUID(),
+                           models: [astra, "alpha"], selected: [astra, "alpha"])
+        // The old library has only a Keychain UUID. A failed switch must preserve the active config.
+        var existing = Library(providers: [api, q])
+        try settings.apply(nil, library: &existing)
+        do { try settings.activate(id: api.id); fatalError("Expected a request to re-enter the legacy key") }
+        catch let error as SwitchError { precondition(error.message.contains("重新填写")) }
+        try settings.delete(q)
+        try settings.save(api, key: "first-fixture-key", previous: api)
+        api = try settings.readLibrary().providers[0]
+        let firstKey = settings.keyFile(api.credential)
+        let permissions = try FileManager.default.attributesOfItem(atPath: firstKey.path)
+        precondition(permissions[.posixPermissions] as? Int == 0o600)
+        let folder = try FileManager.default.attributesOfItem(atPath: firstKey.deletingLastPathComponent().path)
+        precondition(folder[.posixPermissions] as? Int == 0o700)
+        func catalogRows() throws -> [[String: Any]] {
+            let path = try settings.readConfig().2.values["model_catalog_json"]!
+            let data = try Data(contentsOf: URL(fileURLWithPath: path))
+            let json = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+            return json["models"] as! [[String: Any]]
+        }
+        let fallback = try catalogRows()
+        precondition(fallback[0]["input_modalities"] as? [String] == ["text", "image"])
+        precondition((fallback[0]["supported_reasoning_levels"] as? [[String: String]])!.contains { $0["effort"] == "high" })
+        let cached = ["models": [["slug": astra, "default_reasoning_level": "high", "input_modalities": ["text", "image"],
+                                  "supported_reasoning_levels": [["effort": "low", "description": "Low"], ["effort": "high", "description": "High"]]]]]
+        try Files.write(try JSONSerialization.data(withJSONObject: cached), to: settings.codex.appendingPathComponent("models_cache.json"))
+        try settings.save(api, key: "fixture-key", previous: api)
+        precondition(!FileManager.default.fileExists(atPath: firstKey.path))
+        api = try settings.readLibrary().providers[0]
+        try settings.activate(id: nil)
+        try settings.activate(id: api.id)
+        let rows = try catalogRows()
+        precondition(rows[0]["default_reasoning_level"] as? String == "high")
+        precondition(rows[1]["input_modalities"] as? [String] == ["text"])
+        for file in [settings.config, settings.libraryURL, settings.support.appendingPathComponent("previous-config.toml")] {
+            let content = try String(contentsOf: file, encoding: .utf8)
+            precondition(!content.contains("fixture-key"))
+        }
+        // Exercise delete with an active file-backed provider, then re-create it for RPC.
+        try settings.delete(api)
+        precondition(!settings.hasKey(api.credential))
+        try settings.save(api, key: "fixture-key", previous: nil)
+        print("PASS — model discovery, switching, restore, legacy migration, file permissions, rotation and catalog capabilities")
     }
 }

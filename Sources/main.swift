@@ -1,11 +1,10 @@
 import AppKit
 import SwiftUI
 
-// The same signed executable reads Keychain items for both the editor and Codex.
+// Older Codex configurations may still invoke the app as a credential command.
 if CommandLine.arguments.dropFirst().first == "--credential" {
-    guard CommandLine.arguments.count == 3, let id = UUID(uuidString: CommandLine.arguments[2]) else { exit(2) }
-    do { let key = try Vault.read(id); FileHandle.standardOutput.write(Data((key + "\n").utf8)); exit(0) }
-    catch { FileHandle.standardError.write(Data("Relay 无法静默读取该厂商的密钥。请在 Relay 的厂商编辑页授权钥匙串访问，或重新填写并保存 API Key。\n".utf8)); exit(1) }
+    FileHandle.standardError.write(Data("请打开新版 Relay，重新填写 API Key 并保存启用，然后重开 Codex。\n".utf8))
+    exit(1)
 }
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {

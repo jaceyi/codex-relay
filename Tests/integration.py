@@ -1,5 +1,4 @@
 """Run the native core and the installed Codex backend against a loopback-only mock."""
-import contextlib
 import http.server
 import json
 import os
@@ -35,7 +34,13 @@ class Gateway(http.server.BaseHTTPRequestHandler):
         if self.headers.get('Content-Encoding') == 'zstd':
             body = subprocess.check_output(['zstd','-d','-c'],input=body)
         data = json.loads(body)
-        self.server.received.append((self.path,self.headers.get('Authorization'),data.get('model')))
+        has_image = any(part.get('type') == 'input_image' for item in data.get('input', [])
+                        if isinstance(item.get('content'), list) for part in item['content'])
+        if not has_image:
+            print("Fixture input content:", [[part.get('type') for part in item['content']]
+                  for item in data.get('input', []) if isinstance(item.get('content'), list)], flush=True)
+        self.server.received.append((self.path, self.headers.get('Authorization'), data.get('model'),
+                                     data.get('reasoning', {}).get('effort'), has_image))
         message = {'type':'message','id':'msg_1','role':'assistant','status':'completed',
                    'content':[{'type':'output_text','text':'fixture-ok','annotations':[]}]}
         events = [
@@ -48,10 +53,13 @@ class Gateway(http.server.BaseHTTPRequestHandler):
         self.send(200,''.join('data: '+json.dumps(event)+'\n\n' for event in events).encode(),'text/event-stream')
 
 def exercise(binary, root, endpoint):
-    helper = root / 'fake-key'
-    helper.write_text("#!/bin/sh\n[ \"$1\" = '--credential' ] || exit 1\nprintf '%s\\n' 'fixture-key'\n")
-    helper.chmod(0o700)
     subprocess.run([binary,str(root),endpoint],check=True,timeout=45)
+    # Retain Relay's real catalog and credential command, redirect only the test transport.
+    config = root / 'codex' / 'config.toml'
+    source = config.read_text()
+    official = 'base_url = "https://api.openai.com/v1"'
+    assert source.count(official) == 1
+    config.write_text(source.replace(official, 'base_url = "' + endpoint + '"'))
     env = dict(os.environ,CODEX_HOME=str(root/'codex'))
     with (root/'rpc-errors.log').open('w') as log:
         proc = subprocess.Popen(['codex','app-server'],cwd=root,env=env,stdin=subprocess.PIPE,
@@ -77,11 +85,15 @@ def exercise(binary, root, endpoint):
             reply(1);send('initialized')
             send('model/list',{'limit':100},2)
             rows=reply(2)['data']
-            assert [m['id'] for m in rows] == ['gamma','alpha'],[m['id'] for m in rows]
+            assert [m['id'] for m in rows] == ['gpt-6.2-astra','alpha'],[m['id'] for m in rows]
+            assert rows[0]['inputModalities'] == ['text', 'image'], rows[0]
+            assert [r['reasoningEffort'] for r in rows[0]['supportedReasoningEfforts']] == ['low', 'high']
             print('PASS — Codex model/list exposes exactly the two checked models, in order',flush=True)
-            send('thread/start',{'cwd':str(root),'ephemeral':True,'model':'alpha','sandbox':'read-only','approvalPolicy':'never'},3)
+            send('thread/start',{'cwd':str(root),'ephemeral':True,'model':'gpt-6.2-astra','sandbox':'read-only','approvalPolicy':'never'},3)
             thread=reply(3)['thread']['id']
-            send('turn/start',{'threadId':thread,'input':[{'type':'text','text':'fixture ping'}]},4)
+            image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAGUlEQVR4nO3BMQEAAADCoPVP7WENoAAAAG4MIAABt9NlCQAAAABJRU5ErkJggg=='
+            send('turn/start',{'threadId':thread,'effort':'high','input':[{'type':'text','text':'fixture ping'},
+                                                                         {'type':'image','url':image}]},4)
             reply(4)
             while True:
                 msg=messages.get(timeout=35)
@@ -98,5 +110,5 @@ if __name__=='__main__':
         server.received=[]
         threading.Thread(target=server.serve_forever,daemon=True).start()
         exercise(sys.argv[1],pathlib.Path(directory),'http://127.0.0.1:%d/v1' % server.server_port)
-        assert ('/v1/responses','Bearer fixture-key','alpha') in server.received,server.received
-        print('PASS — selected model and provider credential reached /v1/responses, turn completed')
+        assert ('/v1/responses','Bearer fixture-key','gpt-6.2-astra','high',True) in server.received,server.received
+        print('PASS — selected Astra model, high reasoning, image and file credential reached /v1/responses, turn completed')

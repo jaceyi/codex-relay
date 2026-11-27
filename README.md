@@ -24,6 +24,8 @@ cd codex-relay
 ./build.sh
 ```
 
+如果 Command Line Tools 27 编译时提示缺少 `SwiftUIMacros`，且本机也装有 macOS 26.5 SDK，可用 `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk ./build.sh` 构建。
+
 ### 厂商接口
 
 - 模型发现通过 `GET /models` 完成，认证方式为 Bearer API Key。厂商需要提供兼容 OpenAI Responses 的 `POST /responses`，所选模型应支持流式响应和 Codex 工具调用。
@@ -32,8 +34,9 @@ cd codex-relay
 ### 本地配置与凭据
 
 - Codex 配置取自 `$CODEX_HOME/config.toml`，默认是 `~/.codex/config.toml`。切换时先校验 TOML、备份上次配置，再原子替换文件。厂商清单、所选模型目录和备份 `previous-config.toml` 位于 `~/Library/Application Support/RelaySwitch/`。TOML 解析使用 [toml++ 3.4.0（MIT）](Vendor/tomlplusplus/toml.hpp)。
-- 已有的 ChatGPT 登录可继续使用。厂商 API Key 存在 macOS 登录钥匙串中，Codex 通过已安装的 Relay 读取。移动应用后，重新保存并启用厂商即可更新调用路径。在「连接设置」中可复制已保存的 Key。
-- 刷新模型与复制 Key 会先静默读取钥匙串，需要授权时由用户确认。独立的 `RelayKeychain` 组件负责读写凭据，仅修改界面并使用相同工具链重建时，该组件的签名指纹保持一致。
+- 每个厂商的 API Key 单独保存在 Relay 数据目录的 `credentials/` 中。密钥是明文文件，权限为 `0600`，目录权限为 `0700`。Codex 的厂商配置只保存文件路径，通过系统自带的 `/bin/cat` 读取密钥。
+- 从钥匙串版本升级时，编辑已有厂商，在「连接设置」重新填一次 API Key，加载模型后点「保存并启用」。原有模型勾选会保留。Relay 不再访问旧钥匙串条目。
+- 对 `https://api.openai.com/v1` 提供的模型，Relay 按模型 ID 匹配本机 Codex 目录里的推理档位和输入类型。首次使用且尚无缓存时，内置的 GPT-6.2 Astra 条目也支持图片和推理档位选择。
 
 ### 测试
 
@@ -42,5 +45,3 @@ cd codex-relay
 ```
 
 集成测试需要 Python 3 和 PATH 中的 `codex` 命令，使用临时目录和模拟厂商验证模型分页、鉴权失败、配置切换与恢复，以及 Codex 中的模型菜单和流式对话。
-
-在已登录图形界面的 Mac 上，还可以运行 `python3 Tests/keychain_access.py build/Relay.app`，使用临时钥匙串条目验证凭据访问。

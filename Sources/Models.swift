@@ -1,5 +1,4 @@
 import Foundation
-import Security
 
 struct SwitchError: LocalizedError {
     let message: String
@@ -20,70 +19,6 @@ struct Provider: Codable, Identifiable, Equatable {
 struct Library: Codable {
     var providers: [Provider] = []
     var official: [String: String]?
-}
-
-enum VaultError: LocalizedError {
-    case authorizationNeeded
-    var errorDescription: String? { "这个厂商的密钥需要钥匙串授权，也可以在连接设置中重新填写 API Key。" }
-}
-
-enum Vault {
-    private static func run(_ action: String, id: UUID, input: Data? = nil, process: Process = Process()) throws -> Data {
-        let app = Bundle.main.bundleURL
-        let tool = app.pathExtension == "app"
-            ? app.appendingPathComponent("Contents/Helpers/RelayKeychain")
-            : Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("RelayKeychain")
-        process.executableURL = tool
-        process.arguments = [action, id.uuidString]
-        let output = Pipe()
-        let errors = Pipe()
-        let stdin = Pipe()
-        process.standardInput = stdin
-        process.standardOutput = output
-        process.standardError = errors
-        try process.run()
-        if Task.isCancelled && process.isRunning { process.terminate() }
-        if let input { try stdin.fileHandleForWriting.write(contentsOf: input) }
-        try stdin.fileHandleForWriting.close()
-        // Drain stdout before waiting so longer tokens cannot fill the pipe.
-        let result = output.fileHandleForReading.readDataToEndOfFile()
-        let message = errors.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        try Task.checkCancellation()
-        guard process.terminationStatus == 0 else {
-            let code = Int32(String(decoding: message, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
-            if action == "read" && (code == errSecInteractionNotAllowed || code == errSecAuthFailed || code == errSecInteractionRequired) {
-                throw VaultError.authorizationNeeded
-            }
-            if code == errSecUserCanceled { throw SwitchError("已取消钥匙串授权。") }
-            if code == errSecItemNotFound { throw SwitchError("找不到已保存的密钥，请在连接设置中重新填写。") }
-            let detail = code.flatMap { SecCopyErrorMessageString($0, nil) as String? } ?? "凭据组件未能完成操作。"
-            throw SwitchError("无法访问钥匙串：\(detail)")
-        }
-        return result
-    }
-    static func put(_ secret: String, id: UUID, label: String) throws {
-        let payload = try JSONEncoder().encode(["key": secret, "label": label])
-        _ = try run("put", id: id, input: payload)
-    }
-    static func read(_ id: UUID) throws -> String {
-        try decode(run("read", id: id))
-    }
-    static func readForEditor(_ id: UUID, authorize: Bool) async throws -> String {
-        let process = Process()
-        return try await withTaskCancellationHandler {
-            try Task.checkCancellation()
-            return try decode(run(authorize ? "authorize" : "read", id: id, process: process))
-        } onCancel: {
-            if process.isRunning { process.terminate() }
-        }
-    }
-    private static func decode(_ data: Data) throws -> String {
-        guard let key = String(data: data, encoding: .utf8), !key.isEmpty else { throw SwitchError("钥匙串中的密钥为空。") }
-        return key
-    }
-    static func requireItem(_ id: UUID) throws { _ = try run("exists", id: id) }
-    static func remove(_ id: UUID) throws { _ = try run("remove", id: id) }
 }
 
 enum Endpoint {

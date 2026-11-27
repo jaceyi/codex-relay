@@ -9,8 +9,7 @@ struct Editor: View {
     private enum Section { case connection, models }
     private enum KeyAction { case refresh, copy }
     @State private var inProgress: KeyAction?
-    @State private var needsAuthorization: KeyAction?
-    @State private var sessionKey: String?
+    private let hasStoredKey: Bool
     @State private var section: Section
     @State private var name: String
     @State private var base: String
@@ -28,19 +27,23 @@ struct Editor: View {
     init(panel: Panel, original: Provider?, pasteboard: NSPasteboard = .general, close: @escaping () -> Void) {
         self.panel = panel; self.original = original; self.close = close
         self.pasteboard = pasteboard
-        _section = State(initialValue: original == nil ? .connection : .models)
+        hasStoredKey = original.map { panel.settings.hasKey($0.credential) } ?? false
+        _section = State(initialValue: hasStoredKey ? .models : .connection)
+        if original != nil && !hasStoredKey {
+            _issue = State(initialValue: "请重新填写一次 API Key，已有厂商和模型选择会保留。")
+        }
         _name = State(initialValue: original?.name ?? "")
         _base = State(initialValue: original?.base ?? "")
         _models = State(initialValue: original?.models ?? [])
         _selected = State(initialValue: Set(original?.selected ?? []))
-        _verified = State(initialValue: original != nil)
+        _verified = State(initialValue: hasStoredKey)
     }
     private var cleanKey: String { key.trimmingCharacters(in:.whitespacesAndNewlines) }
     private var cleanName: String { name.trimmingCharacters(in:.whitespacesAndNewlines) }
     private var canSave: Bool { verified && inProgress == nil && !selected.isEmpty && !cleanName.isEmpty }
     private var canReuseKey: Bool {
         guard let original, let url = try? Endpoint.normalize(base) else { return false }
-        return original.base == url.absoluteString
+        return hasStoredKey && original.base == url.absoluteString
     }
     private func copyToClipboard(_ secret: String) throws {
         let item = NSPasteboardItem()
@@ -56,8 +59,6 @@ struct Editor: View {
         request?.cancel()
         request = nil
         inProgress = nil
-        needsAuthorization = nil
-        sessionKey = nil
     }
 
     private func invalidate() {
@@ -65,16 +66,14 @@ struct Editor: View {
         lastCopy = nil; verified = false; issue = ""; section = .connection
     }
 
-    private func perform(_ action: KeyAction, authorize: Bool = false) {
-        guard inProgress == nil, !authorize || needsAuthorization == action else { return }
+    private func perform(_ action: KeyAction) {
+        guard inProgress == nil else { return }
         let typed = cleanKey
         let credential = canReuseKey ? original?.credential : nil
-        let cached = credential == nil ? nil : sessionKey
         let address = base
         let ticket = UUID()
         generation = ticket
         inProgress = action
-        needsAuthorization = nil
         issue = ""
         request = Task { @MainActor in
             defer { if generation == ticket { inProgress = nil } }
@@ -82,11 +81,8 @@ struct Editor: View {
             do {
                 let secret: String
                 if !typed.isEmpty { secret = typed }
-                else if let cached { secret = cached }
                 else if let credential {
-                    secret = try await Vault.readForEditor(credential, authorize: authorize)
-                    guard !Task.isCancelled, generation == ticket else { return }
-                    sessionKey = secret
+                    secret = try panel.settings.readKey(credential)
                 } else { throw SwitchError("请填写这个 API 地址对应的 API Key。") }
                 guard !secret.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
                     throw SwitchError("API Key 中不能包含换行或控制字符。")
@@ -104,8 +100,7 @@ struct Editor: View {
             } catch {
                 guard !Task.isCancelled, generation == ticket else { return }
                 lastCopy = nil
-                if error is VaultError { needsAuthorization = action }
-                else { issue = error.localizedDescription }
+                issue = error.localizedDescription
             }
         }
     }
@@ -160,7 +155,7 @@ struct Editor: View {
                         }
                         field("API Key") {
                             HStack(spacing: 7) {
-                                SecureField(canReuseKey ? "已存入钥匙串，留空沿用" : "填写厂商密钥", text: $key)
+                                SecureField(canReuseKey ? "已存于本机，留空沿用" : "填写厂商密钥", text: $key)
                                     .onChange(of: key) { _ in invalidate() }
                                 Button { perform(.copy) } label: {
                                     Label(lastCopy == nil ? "复制" : "已复制",
@@ -180,14 +175,6 @@ struct Editor: View {
                 modelList
             }
 
-            if let action = needsAuthorization {
-                HStack(spacing: 6) {
-                    Text("这项密钥需要钥匙串授权。").font(.system(size: 11)).foregroundStyle(Ink.muted)
-                    Spacer()
-                    Button(action == .refresh ? "授权并刷新" : "授权并复制") { perform(action, authorize: true) }
-                        .controlSize(.small).handCursor()
-                }.padding(.top, 6)
-            }
             if !issue.isEmpty {
                 Label(issue, systemImage: "exclamationmark.circle")
                     .font(.system(size: 11)).foregroundStyle(Color(red: 0.60, green: 0.20, blue: 0.13))
@@ -199,7 +186,7 @@ struct Editor: View {
                     ProgressView().controlSize(.small)
                     Text("正在读取模型…")
                 } else if section == .connection {
-                    Label("密钥保存在系统钥匙串", systemImage: "lock")
+                    Label("密钥保存在本机私有文件中", systemImage: "lock")
                 } else {
                     Text("已选 " + String(selected.count) + " / " + String(models.count) + " 个模型")
                 }

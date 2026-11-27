@@ -234,7 +234,10 @@ struct Dashboard: View {
                 Text(subtitle).font(.system(size:10.5)).foregroundStyle(Ink.muted).lineLimit(1)
             }
             Spacer(minLength:4)
-            if active {
+            if let provider, !panel.settings.hasKey(provider.credential) {
+                Button("填写密钥") { editor = EditorTarget(provider: provider) }
+                    .buttonStyle(.bordered).controlSize(.small).handCursor()
+            } else if active {
                 Label("使用中",systemImage:"checkmark").font(.system(size:10,weight:.semibold)).foregroundStyle(Ink.teal)
             } else {
                 Button("切换") { panel.switchTo(provider) }.buttonStyle(.bordered).controlSize(.small).handCursor()
