@@ -54,12 +54,6 @@ class Gateway(http.server.BaseHTTPRequestHandler):
 
 def exercise(binary, root, endpoint):
     subprocess.run([binary,str(root),endpoint],check=True,timeout=45)
-    # Retain Relay's real catalog and credential command, redirect only the test transport.
-    config = root / 'codex' / 'config.toml'
-    source = config.read_text()
-    official = 'base_url = "https://api.openai.com/v1"'
-    assert source.count(official) == 1
-    config.write_text(source.replace(official, 'base_url = "' + endpoint + '"'))
     env = dict(os.environ,CODEX_HOME=str(root/'codex'))
     with (root/'rpc-errors.log').open('w') as log:
         proc = subprocess.Popen(['codex','app-server'],cwd=root,env=env,stdin=subprocess.PIPE,

@@ -113,7 +113,12 @@ import Foundation
         // Exercise delete with an active file-backed provider, then re-create it for RPC.
         try settings.delete(api)
         precondition(!settings.hasKey(api.credential))
+        api.name = "Company gateway"
+        api.base = base
         try settings.save(api, key: "fixture-key", previous: nil)
+        let gatewayRows = try catalogRows()
+        precondition(gatewayRows[0]["supported_reasoning_levels"] as? [[String: String]] == rows[0]["supported_reasoning_levels"] as? [[String: String]])
+        precondition((gatewayRows[1]["supported_reasoning_levels"] as? [[String: String]])?.isEmpty == true)
         print("PASS — model discovery, switching, restore, legacy migration, file permissions, rotation and catalog capabilities")
     }
 }

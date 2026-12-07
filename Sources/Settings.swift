@@ -125,11 +125,7 @@ struct Settings {
         return String(decoding: data, as: UTF8.self).replacingOccurrences(of: "\\/", with: "/")
     }
 
-    // Only use OpenAI metadata for models served by the official API.
-    private func modelCapabilities(_ provider: Provider) -> [String: [String: Any]] {
-        guard let endpoint = URL(string: provider.base),
-              endpoint.scheme?.lowercased() == "https", endpoint.host?.lowercased() == "api.openai.com",
-              endpoint.port == nil || endpoint.port == 443, endpoint.path == "/v1" else { return [:] }
+    private func modelCapabilities() -> [String: [String: Any]] {
         let fields = ["input_modalities", "supported_reasoning_levels", "default_reasoning_level",
                       "supports_reasoning_effort_updates", "supports_image_detail_original"]
         var result: [String: [String: Any]] = [:]
@@ -157,7 +153,7 @@ struct Settings {
     }
 
     private func catalog(_ p: Provider) throws -> URL {
-        let capabilities = modelCapabilities(p)
+        let capabilities = modelCapabilities()
         let rows: [[String: Any]] = p.selected.enumerated().map { index, id in
             let row: [String: Any] = ["slug": id, "display_name": id, "description": p.name,
              "visibility": "list", "supported_in_api": true, "priority": index,

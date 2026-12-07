@@ -36,7 +36,7 @@ cd codex-relay
 - Codex 配置取自 `$CODEX_HOME/config.toml`，默认是 `~/.codex/config.toml`。切换时先校验 TOML、备份上次配置，再原子替换文件。厂商清单、所选模型目录和备份 `previous-config.toml` 位于 `~/Library/Application Support/RelaySwitch/`。TOML 解析使用 [toml++ 3.4.0（MIT）](Vendor/tomlplusplus/toml.hpp)。
 - 每个厂商的 API Key 单独保存在 Relay 数据目录的 `credentials/` 中。密钥是明文文件，权限为 `0600`，目录权限为 `0700`。Codex 的厂商配置只保存文件路径，通过系统自带的 `/bin/cat` 读取密钥。
 - 从钥匙串版本升级时，编辑已有厂商，在「连接设置」重新填一次 API Key，加载模型后点「保存并启用」。原有模型勾选会保留。Relay 不再访问旧钥匙串条目。
-- 对 `https://api.openai.com/v1` 提供的模型，Relay 按模型 ID 匹配本机 Codex 目录里的推理档位和输入类型。首次使用且尚无缓存时，内置的 GPT-6.2 Astra 条目也支持图片和推理档位选择。
+- 官方 API 和兼容网关都按完整模型 ID 匹配本机 Codex 目录里的推理档位和输入类型。网关需支持所选档位。首次使用且尚无缓存时，内置的 GPT-6.2 Astra 条目也支持图片和推理档位选择。
 
 ### 测试
 
